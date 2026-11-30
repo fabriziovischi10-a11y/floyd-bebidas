@@ -196,15 +196,21 @@ function agregar(p, qty){
   if(it) it.cant += qty; else cart.push({pid:p.id, cant:qty, precio:p.precio, dto:0, dtoTipo:'%'});
   renderCaja();
 }
-// Descuento de un renglón del ticket: en % del renglón o en $ (monto total del renglón)
+// Ajuste de un renglón del ticket. dtoTipo: '%' / '$' restan (descuento), '+%' / '+$' suman (recargo).
+// El valor en $ es el monto total del renglón; el % es sobre el renglón.
 const r2 = n => Math.round(n*100)/100;
-function dtoLinea(it){
+const esRecargo = it => String(it.dtoTipo || '').startsWith('+');
+function ajusteMonto(it){
   const bruto = it.precio*it.cant, v = num(it.dto);
   if(!(v > 0) || bruto <= 0) return 0;
-  return r2(it.dtoTipo === '$' ? Math.min(v, bruto) : bruto * Math.min(v, 100) / 100);
+  const enPesos = String(it.dtoTipo).endsWith('$');
+  if(esRecargo(it)) return r2(enPesos ? v : bruto * v / 100);
+  return r2(enPesos ? Math.min(v, bruto) : bruto * Math.min(v, 100) / 100);
 }
-const netoLinea = it => r2(it.precio*it.cant - dtoLinea(it));
-const dtoTxt = it => num(it.dto) > 0 ? (it.dtoTipo === '$' ? money(it.dto) : fmtN.format(it.dto) + '%') : '';
+const dtoLinea = it => esRecargo(it) ? 0 : ajusteMonto(it);   // lo que se descuenta
+const recLinea = it => esRecargo(it) ? ajusteMonto(it) : 0;   // lo que se suma
+const netoLinea = it => r2(it.precio*it.cant - dtoLinea(it) + recLinea(it));
+const dtoTxt = it => num(it.dto) > 0 ? (esRecargo(it) ? '+' : '−') + (String(it.dtoTipo).endsWith('$') ? money(it.dto) : fmtN.format(it.dto) + '%') : '';
 function renderCaja(){
   const hoy = ymd(new Date()); escucharVentas('hoy', hoy, hoy);
   const tb = $('#cart');
@@ -215,14 +221,14 @@ function renderCaja(){
     return `<tr><td>${esc(p?.desc || '(producto borrado)')}${aviso}<div class="muted" style="font-size:12px">${esc(codTxt(p))}</div></td>
       <td class="n">${money(it.precio)}</td>
       <td class="n"><input class="qty" type="number" step="any" min="0" value="${it.cant}" data-i="${i}" data-k="cant"></td>
-      <td class="n"><span class="dtobox"><input type="number" step="any" min="0" value="${num(it.dto) || ''}" placeholder="0" data-i="${i}" data-k="dto" title="Descuento"><select data-i="${i}" data-k="dtoTipo" title="% del renglón o $ de descuento"><option value="%"${it.dtoTipo !== '$' ? ' selected' : ''}>%</option><option value="$"${it.dtoTipo === '$' ? ' selected' : ''}>$</option></select></span></td>
-      <td class="n">${dtoLinea(it) ? `<s class="muted" style="font-size:12px">${money(it.precio*it.cant)}</s><br><b>${money(netoLinea(it))}</b><br><span class="dtopill">−${money(dtoLinea(it))}</span>` : money(it.precio*it.cant)}</td>
+      <td class="n"><span class="dtobox"><input type="number" step="any" min="0" value="${num(it.dto) || ''}" placeholder="0" data-i="${i}" data-k="dto" title="Descuento"><select data-i="${i}" data-k="dtoTipo" title="Restar (descuento) o sumar (recargo), en % o en $">${[['%','− %'],['$','− $'],['+%','+ %'],['+$','+ $']].map(([v, t]) => `<option value="${v}"${(it.dtoTipo || '%') === v ? ' selected' : ''}>${t}</option>`).join('')}</select></span></td>
+      <td class="n">${ajusteMonto(it) ? `<s class="muted" style="font-size:12px">${money(it.precio*it.cant)}</s><br><b>${money(netoLinea(it))}</b><br>${esRecargo(it) ? `<span class="dtopill rec">+${money(recLinea(it))}</span>` : `<span class="dtopill">−${money(dtoLinea(it))}</span>`}` : money(it.precio*it.cant)}</td>
       <td><button class="b sm d" data-del="${i}" title="Quitar">✕</button></td></tr>`;
   }).join('');
-  const tot = cartTotal(), dtoTot = r2(cart.reduce((s,i) => s + dtoLinea(i), 0));
+  const tot = cartTotal(), dtoTot = r2(cart.reduce((s,i) => s + dtoLinea(i), 0)), recTot = r2(cart.reduce((s,i) => s + recLinea(i), 0));
   $('#cartTotal').textContent = money(tot);
   const u = cart.reduce((s,i)=>s+i.cant,0);
-  $('#cartCount').innerHTML = fmtN.format(u) + (u===1?' artículo':' artículos') + (dtoTot ? ` · <span style="color:var(--gold)">descuento −${money(dtoTot)}</span>` : '');
+  $('#cartCount').innerHTML = fmtN.format(u) + (u===1?' artículo':' artículos') + (dtoTot ? ` · <span style="color:var(--gold)">descuento −${money(dtoTot)}</span>` : '') + (recTot ? ` · <span style="color:#fb923c">recargo +${money(recTot)}</span>` : '');
   calcVuelto();
   const vh = VENTAS.hoy;
   let porMedio = {};
@@ -239,9 +245,9 @@ $('#cart').addEventListener('change', e => {
   if(k === 'cant'){ const v = num(e.target.value); if(v <= 0) cart.splice(+i, 1); else it.cant = v; }
   else if(k === 'dto'){
     let v = Math.max(0, num(e.target.value));
-    if(it.dtoTipo !== '$' && v > 100){ v = 100; toast('El descuento en % no puede pasar de 100'); }
+    if(it.dtoTipo === '%' && v > 100){ v = 100; toast('El descuento en % no puede pasar de 100'); }
     if(it.dtoTipo === '$' && v > it.precio*it.cant){ v = r2(it.precio*it.cant); toast('El descuento no puede ser mayor que el renglón'); }
-    it.dto = v;
+    it.dto = v;   // los recargos (+% / +$) no tienen tope
   }
   else if(k === 'dtoTipo'){ it.dtoTipo = e.target.value; if(it.dtoTipo === '%' && num(it.dto) > 100) it.dto = 100; }
   renderCaja();
@@ -296,14 +302,16 @@ function cobrar(){
   if(cart.some(it => !prodById(it.pid))){ alert('Hay un producto que se borró desde otro dispositivo. Quitalo del ticket.'); return; }
   const faltan = cart.filter(it => prodById(it.pid).stock < it.cant);
   if(faltan.length && !confirm(`Hay ${faltan.length} producto(s) con stock insuficiente en el sistema. ¿Cobrar igual? (el stock quedará negativo)`)) return;
-  // "precio" queda como precio unitario final (con descuento), así los reportes y la ganancia salen netos
+  // "precio" queda como precio unitario final (con descuento o recargo), así los reportes y la ganancia salen reales
   const items = cart.map(it => {
-    const p = prodById(it.pid), d = dtoLinea(it);
-    const item = {pid:p.id, codigo:p.codigo, barras:p.barras||'', desc:p.desc, rubro:p.rubro, cant:it.cant, precio: d ? netoLinea(it) / it.cant : it.precio, costo:p.costo||0};
-    if(d){ item.precioLista = it.precio; item.descuento = d; item.dto = dtoTxt(it); }
+    const p = prodById(it.pid), d = dtoLinea(it), rc = recLinea(it);
+    const item = {pid:p.id, codigo:p.codigo, barras:p.barras||'', desc:p.desc, rubro:p.rubro, cant:it.cant, precio: (d || rc) ? netoLinea(it) / it.cant : it.precio, costo:p.costo||0};
+    if(d || rc){ item.precioLista = it.precio; item.dto = dtoTxt(it); }
+    if(d) item.descuento = d;
+    if(rc) item.recargo = rc;
     return item;
   });
-  const total = cartTotal(), descuento = r2(items.reduce((s,i) => s + (i.descuento||0), 0));
+  const total = cartTotal(), descuento = r2(items.reduce((s,i) => s + (i.descuento||0), 0)), recargo = r2(items.reduce((s,i) => s + (i.recargo||0), 0));
   const pago = $('#pago').value;
   let pagos, vuelto = 0;
   if(pago === 'Mixto'){
@@ -319,7 +327,7 @@ function cobrar(){
     if(pago === 'Efectivo'){ const pc = num($('#pagaCon').value); if(pc > 0 && pc < total){ alert(`Con ${money(pc)} faltan ${money(total - pc)}.`); return; } if(pc > total) vuelto = Math.round((pc - total)*100)/100; }
   }
   const b = fdb.batch();
-  b.set(col('ventas').doc(newId('ventas')), {fecha:new Date().toISOString(), items, total, descuento, pago, pagos, vuelto, usuario:mail()});
+  b.set(col('ventas').doc(newId('ventas')), {fecha:new Date().toISOString(), items, total, descuento, recargo, pago, pagos, vuelto, usuario:mail()});
   items.forEach(i => b.set(col('productos').doc(i.pid), {stock:inc(-i.cant)}, {merge:true}));
   b.commit().catch(errEscritura);   // sin internet queda guardado y se sube solo
   cart=[]; ['#pagaCon','#mxTransf','#mxEfec'].forEach(s => $(s).value = ''); setPago('Efectivo'); renderCaja();
@@ -620,7 +628,8 @@ function renderReportes(){
   $('#rKpis').innerHTML = [
     ['Total vendido', money(imp)], ['Unidades', fmtN.format(uni)], ['Tickets', fmtN.format(tickets)],
     ['Ticket promedio', money(tickets ? imp/tickets : 0)], ['Ganancia estimada', money(gan)],
-    ['Descuentos dados', money(lineas.reduce((s,l) => s + (l.descuento||0), 0))]
+    ['Descuentos dados', money(lineas.reduce((s,l) => s + (l.descuento||0), 0))],
+    ['Recargos cobrados', money(lineas.reduce((s,l) => s + (l.recargo||0), 0))]
   ].map(([l,v]) => `<div class="kpi"><div class="l">${l}${rub?' · '+esc(rub):''}</div><div class="v">${v}</div></div>`).join('');
 
   const porDia = {}; lineas.forEach(l => { const f = ymd(l.fecha); porDia[f] = (porDia[f]||0) + l.precio*l.cant; });
@@ -675,7 +684,7 @@ function renderVentas(){
   const vs = VENTAS.hist.slice().reverse();
   $('#vResumen').textContent = `${vs.length} ventas · ${money(vs.reduce((s,v)=>s+v.total,0))}`;
   $('#vTabla').innerHTML = vs.length ? vs.slice(0,500).map(v => `<tr><td>${fechaHora(v.fecha)}${v.usuario?`<div class="muted" style="font-size:12px">${esc(v.usuario)}</div>`:''}</td>
-    <td>${v.items.map(i => `${fmtN.format(i.cant)} × ${esc(i.desc)}${i.descuento ? ` <span class="dtopill">−${money(i.descuento)}${i.dto && i.dto.endsWith('%') ? ' (' + esc(i.dto) + ')' : ''}</span>` : ''}`).join('<br>')}</td><td>${pagoTxt(v)}</td>
+    <td>${v.items.map(i => `${fmtN.format(i.cant)} × ${esc(i.desc)}${i.descuento ? ` <span class="dtopill">−${money(i.descuento)}${i.dto && i.dto.endsWith('%') ? ' (' + esc(i.dto.replace(/^[−+]/, '')) + ')' : ''}</span>` : ''}${i.recargo ? ` <span class="dtopill rec">+${money(i.recargo)}${i.dto && i.dto.endsWith('%') ? ' (' + esc(i.dto.replace(/^[−+]/, '')) + ')' : ''}</span>` : ''}`).join('<br>')}</td><td>${pagoTxt(v)}</td>
     <td class="n"><b>${money(v.total)}</b></td><td><button class="b sm d" data-anular="${v.id}">Anular</button></td></tr>`).join('') : `<tr><td colspan="5" class="empty">Sin ventas en el período</td></tr>`;
 }
 $('#vTabla').addEventListener('click', e => {
