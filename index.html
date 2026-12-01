@@ -210,7 +210,10 @@ body:not(.app) header,body:not(.app) main{display:none}
         <div style="flex:1;min-width:220px"><span class="pill ok">Caja abierta</span> <span id="cdInfo" class="muted"></span></div>
       </div>
     </div>
+    <div class="muted" style="font-size:12px;font-weight:600;letter-spacing:.4px;text-transform:uppercase;margin:0 0 6px">💵 Efectivo (lo que hay en la caja)</div>
     <div class="grid-k" id="cdKpis"></div>
+    <div class="muted" style="font-size:12px;font-weight:600;letter-spacing:.4px;text-transform:uppercase;margin:0 0 6px">🏦 Transferencias (cuenta bancaria / billetera)</div>
+    <div class="grid-k" id="cdKpisTr"></div>
     <div class="grid2">
       <div>
         <div class="card">
@@ -223,7 +226,7 @@ body:not(.app) header,body:not(.app) main{display:none}
                 <option value="Pago a proveedor">Pago a proveedor</option>
                 <option value="Retiro del dueño">Retiro del dueño</option>
                 <option value="Otro egreso">Otro egreso</option>
-                <option value="Ingreso de dinero">+ Ingreso de dinero (agregar cambio)</option>
+                <option value="Ingreso de dinero">+ Ingreso de dinero</option>
               </select>
             </label>
             <label style="flex:1;min-width:160px">Detalle<input id="gDetalle" placeholder="Ej: bolsas, sueldo Juan, luz…"></label>
@@ -231,7 +234,7 @@ body:not(.app) header,body:not(.app) main{display:none}
           <div class="row" style="margin-top:10px">
             <label>Monto<input id="gMonto" type="number" min="0" step="any" placeholder="0" style="width:140px"></label>
             <label>Sale de
-              <select id="gMedio"><option value="Efectivo">Efectivo de la caja</option><option value="Transferencia">Transferencia (no toca la caja)</option></select>
+              <select id="gMedio"><option value="Efectivo">Efectivo de la caja</option><option value="Transferencia">Transferencia (sale de la cuenta)</option></select>
             </label>
             <button class="b p" id="gGuardar">Registrar</button>
           </div>
@@ -262,7 +265,7 @@ body:not(.app) header,body:not(.app) main{display:none}
   <div class="card">
     <h2>Cierres anteriores</h2>
     <div class="tw"><table>
-      <thead><tr><th>Apertura</th><th>Cierre</th><th class="n">Inicial</th><th class="n">Ventas efectivo</th><th class="n">Ventas transf.</th><th class="n">Gastos / retiros</th><th class="n">Debía haber</th><th class="n">Contado</th><th class="n">Diferencia</th></tr></thead>
+      <thead><tr><th>Apertura</th><th>Cierre</th><th class="n">Inicial</th><th class="n">Ventas efectivo</th><th class="n">Gastos efectivo</th><th class="n">Debía haber</th><th class="n">Contado</th><th class="n">Diferencia</th><th class="n">Transferencias<br><span style="font-weight:400;text-transform:none">entró − salió = neto</span></th></tr></thead>
       <tbody id="cdHist"></tbody>
     </table></div>
   </div>
@@ -556,6 +559,6 @@ body:not(.app) header,body:not(.app) main{display:none}
     <div class="row" style="justify-content:flex-end"><button type="button" class="b" id="camCerrar">Cancelar</button></div>
   </div>
 </dialog>
-<script src="app.js?v=6"></script>
+<script src="app.js?v=7"></script>
 </body>
 </html>
