@@ -5,7 +5,7 @@ const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmtN = new Intl.NumberFormat('es-AR',{maximumFractionDigits:2});
-const money = n => '$ ' + new Intl.NumberFormat('es-AR',{minimumFractionDigits:0,maximumFractionDigits:2}).format(Math.round((n||0)*100)/100);
+const money = n => (n < 0 ? '−$ ' : '$ ') + new Intl.NumberFormat('es-AR',{minimumFractionDigits:0,maximumFractionDigits:2}).format(Math.abs(Math.round((n||0)*100)/100));
 const num = v => { const n = parseFloat(String(v).replace(',', '.')); return isNaN(n) ? 0 : n; };
 const r3 = n => Math.round(n*1000)/1000;
 const ymd = d => { const x = new Date(d); return x.getFullYear()+'-'+String(x.getMonth()+1).padStart(2,'0')+'-'+String(x.getDate()).padStart(2,'0'); };
@@ -51,7 +51,7 @@ function pantalla(estado, msg){
   $('#entrar').style.display = estado === 'login' ? '' : 'none';
   $('#pSalir').style.display = estado === 'sinacceso' ? '' : 'none';
 }
-function pararTodo(){ Object.values(subs).forEach(s => { try{ (s.off || s)(); }catch(e){} }); subs = {}; VENTAS.hoy = VENTAS.rep = VENTAS.hist = null; DB.productos = []; DB.movs = []; RECEP = null; rhKey = ''; }
+function pararTodo(){ Object.values(subs).forEach(s => { try{ (s.off || s)(); }catch(e){} }); subs = {}; VENTAS.hoy = VENTAS.rep = VENTAS.hist = null; DB.productos = []; DB.movs = []; RECEP = null; rhKey = ''; CAJA = undefined; CAJA_V = CAJA_G = null; CAJAS_HIST = null; Object.keys(RANGO).forEach(k => RANGO[k] = null); }
 function errEscritura(e){ console.error(e); alert('No se pudo guardar en la nube: ' + (e.code === 'permission-denied' ? 'tu cuenta no tiene permiso.' : e.message)); }
 function errLectura(e){ console.error(e); if(e.code === 'permission-denied'){ pararTodo(); pantalla('sinacceso', `La cuenta <b>${esc(USER?.email)}</b> no tiene acceso al sistema.<br>Pedile al dueño que la agregue en Ajustes.`); } }
 
@@ -80,6 +80,12 @@ function iniciar(){
       if(!document.body.classList.contains('app')){ pantalla('app'); ir(vista); } else renderSuave();
     }, errLectura);
     subs.movs = col('movs').orderBy('fecha','desc').limit(30).onSnapshot(s => { DB.movs = s.docs.map(d => ({id:d.id, ...d.data()})); if(vista === 'stock') renderStock(); }, errLectura);
+    // Caja del día: la que está abierta (si hay) y los últimos cierres
+    subs.cajaAb = col('cajas').where('estado','==','abierta').onSnapshot(s => {
+      const abiertas = s.docs.map(d => ({id:d.id, ...d.data()})).sort((a, b) => String(a.fecha).localeCompare(String(b.fecha)));
+      CAJA = abiertas[0] || null; cajaEscuchar(); renderCajaRel();
+    }, errLectura);
+    subs.cajaHist = col('cajas').orderBy('fecha','desc').limit(40).onSnapshot(s => { CAJAS_HIST = s.docs.map(d => ({id:d.id, ...d.data()})); if(vista === 'cajadia') renderSuave(); }, errLectura);
     $('#userMail').textContent = u.email;
   });
 }
@@ -131,7 +137,7 @@ function ir(v){
 }
 function render(){
   if(!document.body.classList.contains('app')) return;
-  ({caja:renderCaja, productos:renderProductos, stock:renderStock, recepcion:renderRecepcion, reportes:renderReportes, ventas:renderVentas, respaldo:renderRespaldo})[vista]();
+  ({caja:renderCaja, cajadia:renderCajaDia, productos:renderProductos, stock:renderStock, recepcion:renderRecepcion, reportes:renderReportes, ventas:renderVentas, respaldo:renderRespaldo})[vista]();
 }
 /* Re-dibuja por cambios que llegan de otro dispositivo, sin pisar lo que se está escribiendo */
 function renderSuave(){
@@ -213,6 +219,7 @@ const netoLinea = it => r2(it.precio*it.cant - dtoLinea(it) + recLinea(it));
 const dtoTxt = it => num(it.dto) > 0 ? (esRecargo(it) ? '+' : '−') + (String(it.dtoTipo).endsWith('$') ? money(it.dto) : fmtN.format(it.dto) + '%') : '';
 function renderCaja(){
   const hoy = ymd(new Date()); escucharVentas('hoy', hoy, hoy);
+  bannerCaja();
   const tb = $('#cart');
   if(!cart.length) tb.innerHTML = `<tr><td colspan="6" class="empty">Escaneá un producto para empezar</td></tr>`;
   else tb.innerHTML = cart.map((it,i) => {
@@ -464,6 +471,165 @@ function renderStock(){
   if(p && !$('#sSel').contains(document.activeElement)) renderSel();
 }
 
+/* ================= Caja del día: apertura, gastos y cierre ================= */
+// CAJA: undefined = cargando, null = no hay caja abierta, objeto = caja abierta
+let CAJA = undefined, CAJA_V = null, CAJA_G = null, CAJAS_HIST = null;
+const RANGO = {};   // listas por rango de fechas (gastos para Reportes y para el historial)
+const TIPOS_GASTO_OPERATIVO = ['Gasto del local', 'Pago a empleado', 'Otro egreso'];   // los que restan de la ganancia en Reportes
+const horaTxt = iso => new Date(iso).toLocaleTimeString('es-AR', {hour:'2-digit', minute:'2-digit'});
+
+function escucharRango(clave, coleccion, d, h, alCambiar){
+  const key = coleccion + '|' + d + '|' + h;
+  if(subs['r_' + clave]?.key === key) return;
+  subs['r_' + clave]?.off(); RANGO[clave] = null;
+  let q = col(coleccion);
+  if(d) q = q.where('fecha', '>=', isoDesde(d));
+  if(h) q = q.where('fecha', '<', isoHasta(h));
+  const off = q.orderBy('fecha').onSnapshot(s => { RANGO[clave] = s.docs.map(x => ({id:x.id, ...x.data()})); alCambiar && alCambiar(); }, errLectura);
+  subs['r_' + clave] = {key, off};
+}
+// Ventas y movimientos de la caja abierta
+function cajaEscuchar(){
+  const id = CAJA ? CAJA.id : '';
+  if(subs.cajaV && subs.cajaV.key === id) return;
+  subs.cajaV?.off(); subs.cajaG?.off(); delete subs.cajaV; delete subs.cajaG; CAJA_V = CAJA_G = null;
+  if(!CAJA) return;
+  const offV = col('ventas').where('fecha', '>=', CAJA.fecha).orderBy('fecha').onSnapshot(s => { CAJA_V = s.docs.map(x => ({id:x.id, ...x.data()})); renderCajaRel(); }, errLectura);
+  const offG = col('gastos').where('cajaId', '==', CAJA.id).onSnapshot(s => { CAJA_G = s.docs.map(x => ({id:x.id, ...x.data()})).sort((a, b) => String(a.fecha).localeCompare(String(b.fecha))); renderCajaRel(); }, errLectura);
+  subs.cajaV = {key:id, off:offV}; subs.cajaG = {key:id, off:offG};
+}
+function renderCajaRel(){ if(vista === 'cajadia' || vista === 'caja') renderSuave(); }
+
+// Cuenta del efectivo: inicial + ventas en efectivo + ingresos − gastos/retiros en efectivo
+function resumenCaja(caja = CAJA, ventas = CAJA_V || [], gastos = CAJA_G || []){
+  let ventasEf = 0, ventasTr = 0, ventasOtros = 0, egresos = 0, ingresos = 0, egresosOtros = 0;
+  ventas.forEach(v => Object.entries(pagosDe(v)).forEach(([k, m]) => { if(k === 'Efectivo') ventasEf += m; else if(k === 'Transferencia') ventasTr += m; else ventasOtros += m; }));
+  gastos.forEach(g => {
+    if(g.medio !== 'Efectivo'){ if(g.signo < 0) egresosOtros += g.monto; return; }
+    if(g.signo > 0) ingresos += g.monto; else egresos += g.monto;
+  });
+  const inicial = num(caja?.apertura?.monto);
+  return {inicial, ventasEf:r2(ventasEf), ventasTr:r2(ventasTr), ventasOtros:r2(ventasOtros), ventasTot:r2(ventasEf + ventasTr + ventasOtros), nVentas:ventas.length,
+    egresos:r2(egresos), ingresos:r2(ingresos), egresosOtros:r2(egresosOtros), esperado:r2(inicial + ventasEf + ingresos - egresos)};
+}
+
+// Aviso arriba del cobro, en la pestaña Caja
+function bannerCaja(){
+  const el = $('#cajaEstado'); if(!el) return;
+  if(CAJA === undefined){ el.innerHTML = ''; return; }
+  if(!CAJA){ el.innerHTML = `<div class="card" style="border-color:var(--warn);padding:12px 16px"><b style="color:var(--warn)">La caja del día está cerrada.</b> <span class="muted" style="font-size:13px">Las ventas se guardan igual, pero abrila para controlar el efectivo.</span><div style="margin-top:8px"><button class="b sm p" data-ir="cajadia">Abrir caja</button></div></div>`; return; }
+  const r = resumenCaja();
+  el.innerHTML = `<div class="card" style="padding:10px 16px;display:flex;align-items:center;gap:10px;flex-wrap:wrap"><span class="pill ok">Caja abierta</span><span class="muted" style="font-size:13px">desde las ${horaTxt(CAJA.fecha)}</span><span class="spacer"></span><span class="muted" style="font-size:13px">Efectivo en caja</span><b>${CAJA_V == null || CAJA_G == null ? '…' : money(r.esperado)}</b><button class="b sm" data-ir="cajadia">Ver</button></div>`;
+}
+document.addEventListener('click', e => { const b = e.target.closest('[data-ir]'); if(b){ e.preventDefault(); ir(b.dataset.ir); } });
+
+function difTxt(dif){
+  if(Math.abs(dif) < 0.005) return `<span class="okpago">Cierra justo ✓</span>`;
+  return dif > 0 ? `<span style="color:var(--gold);font-weight:600">Sobran ${money(dif)}</span>` : `<span style="color:var(--bad);font-weight:600">Faltan ${money(-dif)}</span>`;
+}
+function calcDif(){
+  const v = $('#ciContado').value.trim();
+  $('#ciDif').innerHTML = v === '' || !CAJA ? '' : difTxt(r2(num(v) - resumenCaja().esperado));
+}
+$('#ciContado').addEventListener('input', calcDif);
+
+function renderCajaDia(){
+  $('#cdCerrada').style.display = CAJA === null ? '' : 'none';
+  $('#cdAbierta').style.display = CAJA ? '' : 'none';
+  if(CAJA){
+    const r = resumenCaja(), cargando = CAJA_V == null || CAJA_G == null;
+    $('#cdInfo').textContent = `desde el ${fechaHora(CAJA.fecha)} · la abrió ${CAJA.apertura?.usuario || '—'}${CAJA.apertura?.nota ? ' · ' + CAJA.apertura.nota : ''}`;
+    const k = [
+      ['Efectivo inicial', money(r.inicial)],
+      ['Ventas en efectivo', money(r.ventasEf) + `<div class="muted" style="font-size:12px;font-weight:400">${r.nVentas} ${r.nVentas === 1 ? 'venta' : 'ventas'} en total</div>`],
+      ['Ventas por transferencia', money(r.ventasTr) + '<div class="muted" style="font-size:12px;font-weight:400">no están en la caja</div>'],
+      ['Gastos y retiros (efectivo)', `<span style="color:var(--bad)">−${money(r.egresos)}</span>`]
+    ];
+    if(r.ingresos) k.push(['Ingresos de dinero', '+' + money(r.ingresos)]);
+    if(r.ventasOtros) k.push(['Otros medios', money(r.ventasOtros)]);
+    k.push(['Efectivo que debería haber', `<span style="color:var(--gold)">${cargando ? '…' : money(r.esperado)}</span>`]);
+    $('#cdKpis').innerHTML = k.map(([l, v]) => `<div class="kpi"><div class="l">${l}</div><div class="v">${v}</div></div>`).join('');
+    $('#cdEsperado').textContent = cargando ? '…' : money(r.esperado);
+    const movs = (CAJA_G || []).slice().reverse();
+    $('#cdMovs').innerHTML = CAJA_G == null ? `<tr><td colspan="6" class="empty">Cargando…</td></tr>` : movs.length ? movs.map(g => `<tr>
+      <td>${horaTxt(g.fecha)}</td><td>${esc(g.tipo)}</td><td>${esc(g.detalle || '—')}<div class="muted" style="font-size:12px">${esc(g.usuario || '')}</div></td>
+      <td>${g.medio === 'Efectivo' ? 'Efectivo' : '<span class="muted">' + esc(g.medio) + '</span>'}</td>
+      <td class="n"><b style="color:${g.signo > 0 ? '#4ade80' : 'var(--bad)'}">${g.signo > 0 ? '+' : '−'}${money(g.monto)}</b></td>
+      <td><button class="b sm d" data-delg="${g.id}" title="Borrar este movimiento">✕</button></td></tr>`).join('')
+      : `<tr><td colspan="6" class="empty">Todavía no hay gastos ni retiros en esta caja</td></tr>`;
+    calcDif();
+  }
+  // cierres anteriores
+  const cerradas = (CAJAS_HIST || []).filter(c => c.estado === 'cerrada');
+  $('#cdHist').innerHTML = CAJAS_HIST == null ? `<tr><td colspan="9" class="empty">Cargando…</td></tr>` : cerradas.length ? cerradas.map(c => {
+    const ci = c.cierre || {}, r = ci.resumen || {};
+    return `<tr><td>${fechaHora(c.fecha)}<div class="muted" style="font-size:12px">${esc(c.apertura?.usuario || '')}</div></td>
+      <td>${ci.fecha ? fechaHora(ci.fecha) : '—'}<div class="muted" style="font-size:12px">${esc(ci.usuario || '')}</div></td>
+      <td class="n">${money(r.inicial)}</td><td class="n">${money(r.ventasEf)}</td><td class="n">${money(r.ventasTr)}</td>
+      <td class="n">−${money(r2((r.egresos || 0) - (r.ingresos || 0)))}</td><td class="n">${money(ci.esperado)}</td><td class="n"><b>${money(ci.contado)}</b></td>
+      <td class="n">${difTxt(num(ci.diferencia))}${ci.nota ? `<div class="muted" style="font-size:12px">${esc(ci.nota)}</div>` : ''}</td></tr>`;
+  }).join('') : `<tr><td colspan="9" class="empty">Todavía no se cerró ninguna caja</td></tr>`;
+  // historial de gastos por fechas
+  escucharRango('gh', 'gastos', $('#ghDesde').value, $('#ghHasta').value, () => { if(vista === 'cajadia') renderSuave(); });
+  const gs = RANGO.gh;
+  if(gs == null){ $('#ghTabla').innerHTML = `<tr><td colspan="5" class="empty">Cargando…</td></tr>`; $('#ghResumen').textContent = ''; }
+  else {
+    const egr = gs.filter(g => g.signo < 0), porTipo = {};
+    egr.forEach(g => porTipo[g.tipo] = (porTipo[g.tipo] || 0) + g.monto);
+    $('#ghResumen').innerHTML = egr.length ? `Total gastado: <b style="color:var(--ink)">${money(egr.reduce((s, g) => s + g.monto, 0))}</b> · ` + Object.entries(porTipo).sort((a, b) => b[1] - a[1]).map(([t, m]) => `${esc(t)} ${money(m)}`).join(' · ') : '';
+    $('#ghTabla').innerHTML = gs.length ? gs.slice().reverse().map(g => `<tr><td>${fechaHora(g.fecha)}</td><td>${esc(g.tipo)}</td><td>${esc(g.detalle || '—')}</td><td>${esc(g.medio)}</td>
+      <td class="n" style="color:${g.signo > 0 ? '#4ade80' : 'var(--bad)'}">${g.signo > 0 ? '+' : '−'}${money(g.monto)}</td></tr>`).join('') : `<tr><td colspan="5" class="empty">No hay gastos en estas fechas</td></tr>`;
+  }
+}
+$('#ghDesde').value = ymd(new Date(Date.now() - 29*864e5)); $('#ghHasta').value = ymd(new Date());
+['#ghDesde', '#ghHasta'].forEach(s => $(s).addEventListener('change', renderCajaDia));
+
+$('#apAbrir').addEventListener('click', async () => {
+  const txt = $('#apMonto').value.trim(), monto = num(txt);
+  if(txt === '' && !confirm('No cargaste el efectivo inicial. ¿Abrir la caja con $0?')) return;
+  if(monto < 0){ toast('El monto no puede ser negativo'); return; }
+  try{ const ya = await col('cajas').where('estado', '==', 'abierta').get(); if(!ya.empty){ toast('Ya hay una caja abierta'); return; } }catch(e){ /* sin conexión: se sigue */ }
+  const ahora = new Date().toISOString();
+  col('cajas').doc(newId('cajas')).set({estado:'abierta', fecha:ahora, apertura:{monto, usuario:mail(), nota:$('#apNota').value.trim()}}).catch(errEscritura);
+  $('#apMonto').value = ''; $('#apNota').value = '';
+  toast('Caja abierta con ' + money(monto));
+});
+
+$('#gTipo').addEventListener('change', () => { const ing = $('#gTipo').value === 'Ingreso de dinero'; if(ing) $('#gMedio').value = 'Efectivo'; $('#gMedio').disabled = ing; });
+$('#gMonto').addEventListener('keydown', e => { if(e.key === 'Enter'){ e.preventDefault(); $('#gGuardar').click(); } });
+$('#gGuardar').addEventListener('click', () => {
+  if(!CAJA){ toast('Primero abrí la caja'); return; }
+  const monto = r2(num($('#gMonto').value)), tipo = $('#gTipo').value, detalle = $('#gDetalle').value.trim();
+  if(!(monto > 0)){ toast('Cargá el monto'); $('#gMonto').focus(); return; }
+  const signo = tipo === 'Ingreso de dinero' ? 1 : -1, medio = signo > 0 ? 'Efectivo' : $('#gMedio').value;
+  if(signo < 0 && medio === 'Efectivo'){
+    const hay = resumenCaja().esperado;
+    if(monto > hay && !confirm(`En la caja debería haber ${money(hay)} y vas a sacar ${money(monto)}. ¿Registrar igual?`)) return;
+  }
+  if(!detalle && tipo !== 'Ingreso de dinero' && !confirm('No pusiste el detalle (para qué fue). ¿Registrar igual?')) return;
+  col('gastos').doc(newId('gastos')).set({fecha:new Date().toISOString(), cajaId:CAJA.id, tipo, detalle, monto, medio, signo, usuario:mail()}).catch(errEscritura);
+  $('#gMonto').value = ''; $('#gDetalle').value = '';
+  toast(`${tipo}: ${signo > 0 ? '+' : '−'}${money(monto)}${medio === 'Efectivo' ? '' : ' (por ' + medio.toLowerCase() + ')'}`);
+});
+$('#cdMovs').addEventListener('click', e => {
+  const b = e.target.closest('[data-delg]'); if(!b) return;
+  const g = (CAJA_G || []).find(x => x.id === b.dataset.delg); if(!g) return;
+  if(confirm(`¿Borrar "${g.tipo}${g.detalle ? ' · ' + g.detalle : ''}" por ${money(g.monto)}?`)) col('gastos').doc(g.id).delete().catch(errEscritura);
+});
+
+$('#ciCerrar').addEventListener('click', () => {
+  if(!CAJA) return;
+  if(CAJA_V == null || CAJA_G == null){ toast('Esperá a que terminen de cargar las ventas'); return; }
+  const txt = $('#ciContado').value.trim();
+  if(txt === ''){ toast('Contá el efectivo y cargalo en "Efectivo contado"'); $('#ciContado').focus(); return; }
+  const contado = r2(num(txt)), r = resumenCaja(), dif = r2(contado - r.esperado);
+  const resumenTxt = `Efectivo inicial: ${money(r.inicial)}\nVentas en efectivo: ${money(r.ventasEf)}\nVentas por transferencia: ${money(r.ventasTr)} (no están en la caja)\nGastos y retiros en efectivo: −${money(r.egresos)}${r.ingresos ? '\nIngresos de dinero: +' + money(r.ingresos) : ''}\n\nDebería haber: ${money(r.esperado)}\nContado: ${money(contado)}\n` + (Math.abs(dif) < 0.005 ? 'Cierra justo.' : dif > 0 ? `Sobran ${money(dif)}.` : `Faltan ${money(-dif)}.`);
+  if(!confirm('¿Cerrar la caja?\n\n' + resumenTxt)) return;
+  col('cajas').doc(CAJA.id).set({estado:'cerrada', cierre:{fecha:new Date().toISOString(), usuario:mail(), contado, esperado:r.esperado, diferencia:dif, nota:$('#ciNota').value.trim(), resumen:r}}, {merge:true}).catch(errEscritura);
+  $('#ciContado').value = ''; $('#ciNota').value = '';
+  toast('Caja cerrada' + (Math.abs(dif) < 0.005 ? ': cierra justo' : dif > 0 ? ': sobran ' + money(dif) : ': faltan ' + money(-dif)));
+});
+
 /* ================= Recepción de mercadería ================= */
 // Borrador de la recepción en curso (queda guardado en este dispositivo si se recarga la página)
 const LS_RC = 'floyd_recepcion_borrador';
@@ -625,12 +791,18 @@ function renderReportes(){
   const uni = lineas.reduce((s,l)=>s+l.cant,0);
   const gan = lineas.reduce((s,l)=>s+(l.costo ? (l.precio-l.costo)*l.cant : 0),0);
   const tickets = new Set(lineas.map(l=>l.vid)).size;
-  $('#rKpis').innerHTML = [
+  // gastos del local y sueldos del período (no cuenta pagos a proveedores ni retiros del dueño)
+  escucharRango('rep', 'gastos', d, h, () => { if(vista === 'reportes') renderSuave(); });
+  const gastosOp = RANGO.rep == null ? null : RANGO.rep.filter(g => g.signo < 0 && TIPOS_GASTO_OPERATIVO.includes(g.tipo)).reduce((s, g) => s + g.monto, 0);
+  const kpis = [
     ['Total vendido', money(imp)], ['Unidades', fmtN.format(uni)], ['Tickets', fmtN.format(tickets)],
     ['Ticket promedio', money(tickets ? imp/tickets : 0)], ['Ganancia estimada', money(gan)],
     ['Descuentos dados', money(lineas.reduce((s,l) => s + (l.descuento||0), 0))],
     ['Recargos cobrados', money(lineas.reduce((s,l) => s + (l.recargo||0), 0))]
-  ].map(([l,v]) => `<div class="kpi"><div class="l">${l}${rub?' · '+esc(rub):''}</div><div class="v">${v}</div></div>`).join('');
+  ];
+  if(!rub) kpis.push(['Gastos del local y sueldos', gastosOp == null ? '…' : `<span style="color:var(--bad)">−${money(gastosOp)}</span>`],
+                     ['Resultado (ganancia − gastos)', gastosOp == null ? '…' : `<span style="color:${gan - gastosOp >= 0 ? '#4ade80' : 'var(--bad)'}">${money(gan - gastosOp)}</span>`]);
+  $('#rKpis').innerHTML = kpis.map(([l,v]) => `<div class="kpi"><div class="l">${l}${rub?' · '+esc(rub):''}</div><div class="v">${v}</div></div>`).join('');
 
   const porDia = {}; lineas.forEach(l => { const f = ymd(l.fecha); porDia[f] = (porDia[f]||0) + l.precio*l.cant; });
   const dias = []; if(d && h){ for(let x = new Date(d+'T12:00'); ymd(x) <= h && dias.length < 400; x.setDate(x.getDate()+1)) dias.push(ymd(x)); }
@@ -734,7 +906,7 @@ async function subirTodo(d, etiqueta){
   (d.productos||[]).forEach(p => { const {id, ...r} = p; ops.push([col('productos').doc(id || newId('productos')), r]); });
   (d.ventas||[]).forEach(v => { const {id, ...r} = v; ops.push([col('ventas').doc(id || newId('ventas')), r]); });
   (d.movs||[]).forEach(m => { const {id, ...r} = m; ops.push([col('movs').doc(id || newId('movs')), r]); });
-  (d.recepciones||[]).forEach(m => { const {id, ...r} = m; ops.push([col('recepciones').doc(id || newId('recepciones')), r]); });
+  ['recepciones', 'cajas', 'gastos'].forEach(n => (d[n]||[]).forEach(m => { const {id, ...r} = m; ops.push([col(n).doc(id || newId(n)), r]); }));
   for(let i = 0; i < ops.length; i += 400){
     const b = fdb.batch(); ops.slice(i, i+400).forEach(([ref, data]) => b.set(ref, data, {merge:true}));
     toast(`${etiqueta}: ${Math.min(i+400, ops.length)} de ${ops.length}…`);
@@ -754,9 +926,9 @@ $('#migrar').addEventListener('click', async () => {
 $('#bkExport').addEventListener('click', async () => {
   toast('Preparando la copia…');
   try{
-    const [p, v, m, rcs] = await Promise.all(['productos','ventas','movs','recepciones'].map(n => col(n).get()));
+    const [p, v, m, rcs, cj, gs] = await Promise.all(['productos','ventas','movs','recepciones','cajas','gastos'].map(n => col(n).get()));
     const map = s => s.docs.map(d => ({id:d.id, ...d.data()}));
-    download(`floyd_backup_${ymd(new Date())}.json`, JSON.stringify({productos:map(p), ventas:map(v), movs:map(m), recepciones:map(rcs), exportado:new Date().toISOString()}), 'application/json');
+    download(`floyd_backup_${ymd(new Date())}.json`, JSON.stringify({productos:map(p), ventas:map(v), movs:map(m), recepciones:map(rcs), cajas:map(cj), gastos:map(gs), exportado:new Date().toISOString()}), 'application/json');
     lsSet('minisuper_ultimo_backup', new Date().toISOString()); renderRespaldo();
   }catch(e){ errEscritura(e); }
 });
