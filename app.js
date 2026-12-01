@@ -502,15 +502,17 @@ function renderCajaRel(){ if(vista === 'cajadia' || vista === 'caja') renderSuav
 
 // Cuenta del efectivo: inicial + ventas en efectivo + ingresos − gastos/retiros en efectivo
 function resumenCaja(caja = CAJA, ventas = CAJA_V || [], gastos = CAJA_G || []){
-  let ventasEf = 0, ventasTr = 0, ventasOtros = 0, egresos = 0, ingresos = 0, egresosOtros = 0;
-  ventas.forEach(v => Object.entries(pagosDe(v)).forEach(([k, m]) => { if(k === 'Efectivo') ventasEf += m; else if(k === 'Transferencia') ventasTr += m; else ventasOtros += m; }));
+  let ventasEf = 0, ventasTr = 0, ventasOtros = 0, egresos = 0, ingresos = 0, egresosTr = 0, ingresosTr = 0, nTr = 0;
+  ventas.forEach(v => Object.entries(pagosDe(v)).forEach(([k, m]) => { if(k === 'Efectivo') ventasEf += m; else if(k === 'Transferencia'){ ventasTr += m; nTr++; } else ventasOtros += m; }));
   gastos.forEach(g => {
-    if(g.medio !== 'Efectivo'){ if(g.signo < 0) egresosOtros += g.monto; return; }
-    if(g.signo > 0) ingresos += g.monto; else egresos += g.monto;
+    const ef = g.medio === 'Efectivo';
+    if(g.signo > 0){ if(ef) ingresos += g.monto; else ingresosTr += g.monto; }
+    else { if(ef) egresos += g.monto; else egresosTr += g.monto; }
   });
   const inicial = num(caja?.apertura?.monto);
-  return {inicial, ventasEf:r2(ventasEf), ventasTr:r2(ventasTr), ventasOtros:r2(ventasOtros), ventasTot:r2(ventasEf + ventasTr + ventasOtros), nVentas:ventas.length,
-    egresos:r2(egresos), ingresos:r2(ingresos), egresosOtros:r2(egresosOtros), esperado:r2(inicial + ventasEf + ingresos - egresos)};
+  return {inicial, ventasEf:r2(ventasEf), ventasTr:r2(ventasTr), ventasOtros:r2(ventasOtros), ventasTot:r2(ventasEf + ventasTr + ventasOtros), nVentas:ventas.length, nTr,
+    egresos:r2(egresos), ingresos:r2(ingresos), esperado:r2(inicial + ventasEf + ingresos - egresos),
+    egresosTr:r2(egresosTr), ingresosTr:r2(ingresosTr), netoTr:r2(ventasTr + ingresosTr - egresosTr), egresosOtros:r2(egresosTr)};
 }
 
 // Aviso arriba del cobro, en la pestaña Caja
@@ -539,16 +541,24 @@ function renderCajaDia(){
   if(CAJA){
     const r = resumenCaja(), cargando = CAJA_V == null || CAJA_G == null;
     $('#cdInfo').textContent = `desde el ${fechaHora(CAJA.fecha)} · la abrió ${CAJA.apertura?.usuario || '—'}${CAJA.apertura?.nota ? ' · ' + CAJA.apertura.nota : ''}`;
+    const sub = t => `<div class="muted" style="font-size:12px;font-weight:400">${t}</div>`;
     const k = [
       ['Efectivo inicial', money(r.inicial)],
-      ['Ventas en efectivo', money(r.ventasEf) + `<div class="muted" style="font-size:12px;font-weight:400">${r.nVentas} ${r.nVentas === 1 ? 'venta' : 'ventas'} en total</div>`],
-      ['Ventas por transferencia', money(r.ventasTr) + '<div class="muted" style="font-size:12px;font-weight:400">no están en la caja</div>'],
-      ['Gastos y retiros (efectivo)', `<span style="color:var(--bad)">−${money(r.egresos)}</span>`]
+      ['Ventas en efectivo', money(r.ventasEf) + sub(`${r.nVentas} ${r.nVentas === 1 ? 'venta' : 'ventas'} en total`)],
+      ['Gastos y retiros en efectivo', `<span style="color:var(--bad)">−${money(r.egresos)}</span>`]
     ];
-    if(r.ingresos) k.push(['Ingresos de dinero', '+' + money(r.ingresos)]);
+    if(r.ingresos) k.push(['Ingresos de dinero en efectivo', '+' + money(r.ingresos)]);
     if(r.ventasOtros) k.push(['Otros medios', money(r.ventasOtros)]);
     k.push(['Efectivo que debería haber', `<span style="color:var(--gold)">${cargando ? '…' : money(r.esperado)}</span>`]);
-    $('#cdKpis').innerHTML = k.map(([l, v]) => `<div class="kpi"><div class="l">${l}</div><div class="v">${v}</div></div>`).join('');
+    const kt = [
+      ['Ventas por transferencia', money(r.ventasTr) + sub(`${r.nTr} ${r.nTr === 1 ? 'cobro' : 'cobros'}`)],
+      ['Gastos y pagos por transferencia', `<span style="color:var(--bad)">−${money(r.egresosTr)}</span>`]
+    ];
+    if(r.ingresosTr) kt.push(['Ingresos por transferencia', '+' + money(r.ingresosTr)]);
+    kt.push(['Neto en transferencias', `<span style="color:${r.netoTr >= 0 ? '#60a5fa' : 'var(--bad)'}">${cargando ? '…' : money(r.netoTr)}</span>` + sub('lo que quedó en la cuenta hoy')]);
+    const kpiHtml = arr => arr.map(([l, v]) => `<div class="kpi"><div class="l">${l}</div><div class="v">${v}</div></div>`).join('');
+    $('#cdKpis').innerHTML = kpiHtml(k);
+    $('#cdKpisTr').innerHTML = kpiHtml(kt);
     $('#cdEsperado').textContent = cargando ? '…' : money(r.esperado);
     const movs = (CAJA_G || []).slice().reverse();
     $('#cdMovs').innerHTML = CAJA_G == null ? `<tr><td colspan="6" class="empty">Cargando…</td></tr>` : movs.length ? movs.map(g => `<tr>
@@ -563,11 +573,13 @@ function renderCajaDia(){
   const cerradas = (CAJAS_HIST || []).filter(c => c.estado === 'cerrada');
   $('#cdHist').innerHTML = CAJAS_HIST == null ? `<tr><td colspan="9" class="empty">Cargando…</td></tr>` : cerradas.length ? cerradas.map(c => {
     const ci = c.cierre || {}, r = ci.resumen || {};
+    const egrTr = num(r.egresosTr ?? r.egresosOtros), entTr = r2(num(r.ventasTr) + num(r.ingresosTr)), netoTr = r.netoTr ?? r2(entTr - egrTr);
     return `<tr><td>${fechaHora(c.fecha)}<div class="muted" style="font-size:12px">${esc(c.apertura?.usuario || '')}</div></td>
       <td>${ci.fecha ? fechaHora(ci.fecha) : '—'}<div class="muted" style="font-size:12px">${esc(ci.usuario || '')}</div></td>
-      <td class="n">${money(r.inicial)}</td><td class="n">${money(r.ventasEf)}</td><td class="n">${money(r.ventasTr)}</td>
-      <td class="n">−${money(r2((r.egresos || 0) - (r.ingresos || 0)))}</td><td class="n">${money(ci.esperado)}</td><td class="n"><b>${money(ci.contado)}</b></td>
-      <td class="n">${difTxt(num(ci.diferencia))}${ci.nota ? `<div class="muted" style="font-size:12px">${esc(ci.nota)}</div>` : ''}</td></tr>`;
+      <td class="n">${money(r.inicial)}</td><td class="n">${money(r.ventasEf)}</td>
+      <td class="n" style="color:var(--bad)">${money(-num(r.egresos))}${num(r.ingresos) ? `<div class="muted" style="font-size:12px">+${money(r.ingresos)} ingresado</div>` : ''}</td><td class="n">${money(ci.esperado)}</td><td class="n"><b>${money(ci.contado)}</b></td>
+      <td class="n">${difTxt(num(ci.diferencia))}${ci.nota ? `<div class="muted" style="font-size:12px">${esc(ci.nota)}</div>` : ''}</td>
+      <td class="n"><span class="muted" style="font-size:12px">${money(entTr)} − ${money(egrTr)}</span><br><b style="color:#60a5fa">${money(netoTr)}</b></td></tr>`;
   }).join('') : `<tr><td colspan="9" class="empty">Todavía no se cerró ninguna caja</td></tr>`;
   // historial de gastos por fechas
   escucharRango('gh', 'gastos', $('#ghDesde').value, $('#ghHasta').value, () => { if(vista === 'cajadia') renderSuave(); });
@@ -576,7 +588,8 @@ function renderCajaDia(){
   else {
     const egr = gs.filter(g => g.signo < 0), porTipo = {};
     egr.forEach(g => porTipo[g.tipo] = (porTipo[g.tipo] || 0) + g.monto);
-    $('#ghResumen').innerHTML = egr.length ? `Total gastado: <b style="color:var(--ink)">${money(egr.reduce((s, g) => s + g.monto, 0))}</b> · ` + Object.entries(porTipo).sort((a, b) => b[1] - a[1]).map(([t, m]) => `${esc(t)} ${money(m)}`).join(' · ') : '';
+    const egrEf = egr.filter(g => g.medio === 'Efectivo').reduce((s, g) => s + g.monto, 0), egrTr = egr.filter(g => g.medio !== 'Efectivo').reduce((s, g) => s + g.monto, 0);
+    $('#ghResumen').innerHTML = egr.length ? `Total gastado: <b style="color:var(--ink)">${money(egr.reduce((s, g) => s + g.monto, 0))}</b> (💵 efectivo ${money(egrEf)} · 🏦 transferencia ${money(egrTr)})<br>` + Object.entries(porTipo).sort((a, b) => b[1] - a[1]).map(([t, m]) => `${esc(t)} ${money(m)}`).join(' · ') : '';
     $('#ghTabla').innerHTML = gs.length ? gs.slice().reverse().map(g => `<tr><td>${fechaHora(g.fecha)}</td><td>${esc(g.tipo)}</td><td>${esc(g.detalle || '—')}</td><td>${esc(g.medio)}</td>
       <td class="n" style="color:${g.signo > 0 ? '#4ade80' : 'var(--bad)'}">${g.signo > 0 ? '+' : '−'}${money(g.monto)}</td></tr>`).join('') : `<tr><td colspan="5" class="empty">No hay gastos en estas fechas</td></tr>`;
   }
@@ -595,13 +608,17 @@ $('#apAbrir').addEventListener('click', async () => {
   toast('Caja abierta con ' + money(monto));
 });
 
-$('#gTipo').addEventListener('change', () => { const ing = $('#gTipo').value === 'Ingreso de dinero'; if(ing) $('#gMedio').value = 'Efectivo'; $('#gMedio').disabled = ing; });
+$('#gTipo').addEventListener('change', () => {
+  const ing = $('#gTipo').value === 'Ingreso de dinero';
+  $('#gMedio').options[0].text = ing ? 'Efectivo (entra a la caja)' : 'Efectivo de la caja';
+  $('#gMedio').options[1].text = ing ? 'Transferencia (entra a la cuenta)' : 'Transferencia (sale de la cuenta)';
+});
 $('#gMonto').addEventListener('keydown', e => { if(e.key === 'Enter'){ e.preventDefault(); $('#gGuardar').click(); } });
 $('#gGuardar').addEventListener('click', () => {
   if(!CAJA){ toast('Primero abrí la caja'); return; }
   const monto = r2(num($('#gMonto').value)), tipo = $('#gTipo').value, detalle = $('#gDetalle').value.trim();
   if(!(monto > 0)){ toast('Cargá el monto'); $('#gMonto').focus(); return; }
-  const signo = tipo === 'Ingreso de dinero' ? 1 : -1, medio = signo > 0 ? 'Efectivo' : $('#gMedio').value;
+  const signo = tipo === 'Ingreso de dinero' ? 1 : -1, medio = $('#gMedio').value;
   if(signo < 0 && medio === 'Efectivo'){
     const hay = resumenCaja().esperado;
     if(monto > hay && !confirm(`En la caja debería haber ${money(hay)} y vas a sacar ${money(monto)}. ¿Registrar igual?`)) return;
@@ -623,7 +640,8 @@ $('#ciCerrar').addEventListener('click', () => {
   const txt = $('#ciContado').value.trim();
   if(txt === ''){ toast('Contá el efectivo y cargalo en "Efectivo contado"'); $('#ciContado').focus(); return; }
   const contado = r2(num(txt)), r = resumenCaja(), dif = r2(contado - r.esperado);
-  const resumenTxt = `Efectivo inicial: ${money(r.inicial)}\nVentas en efectivo: ${money(r.ventasEf)}\nVentas por transferencia: ${money(r.ventasTr)} (no están en la caja)\nGastos y retiros en efectivo: −${money(r.egresos)}${r.ingresos ? '\nIngresos de dinero: +' + money(r.ingresos) : ''}\n\nDebería haber: ${money(r.esperado)}\nContado: ${money(contado)}\n` + (Math.abs(dif) < 0.005 ? 'Cierra justo.' : dif > 0 ? `Sobran ${money(dif)}.` : `Faltan ${money(-dif)}.`);
+  const resumenTxt = `Efectivo inicial: ${money(r.inicial)}\nVentas en efectivo: ${money(r.ventasEf)}\nVentas por transferencia: ${money(r.ventasTr)} (no están en la caja)\nGastos y retiros en efectivo: −${money(r.egresos)}${r.ingresos ? '\nIngresos de dinero en efectivo: +' + money(r.ingresos) : ''}\n\nDebería haber: ${money(r.esperado)}\nContado: ${money(contado)}\n` + (Math.abs(dif) < 0.005 ? 'Cierra justo.' : dif > 0 ? `Sobran ${money(dif)}.` : `Faltan ${money(-dif)}.`)
+    + `\n\nTransferencias: entró ${money(r2(r.ventasTr + r.ingresosTr))}, salió ${money(r.egresosTr)} → neto ${money(r.netoTr)}`;
   if(!confirm('¿Cerrar la caja?\n\n' + resumenTxt)) return;
   col('cajas').doc(CAJA.id).set({estado:'cerrada', cierre:{fecha:new Date().toISOString(), usuario:mail(), contado, esperado:r.esperado, diferencia:dif, nota:$('#ciNota').value.trim(), resumen:r}}, {merge:true}).catch(errEscritura);
   $('#ciContado').value = ''; $('#ciNota').value = '';
