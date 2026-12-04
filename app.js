@@ -9,7 +9,10 @@ const money = n => (n < 0 ? '−$ ' : '$ ') + new Intl.NumberFormat('es-AR',{min
 const num = v => { const n = parseFloat(String(v).replace(',', '.')); return isNaN(n) ? 0 : n; };
 const r3 = n => Math.round(n*1000)/1000;
 const ymd = d => { const x = new Date(d); return x.getFullYear()+'-'+String(x.getMonth()+1).padStart(2,'0')+'-'+String(x.getDate()).padStart(2,'0'); };
-const fechaHora = iso => new Date(iso).toLocaleString('es-AR',{day:'2-digit',month:'2-digit',year:'2-digit',hour:'2-digit',minute:'2-digit'});
+// Horas siempre en formato 24 h: "04/12/26 23:00 hs"
+const dos = n => String(n).padStart(2, '0');
+const hhmm = d => dos(d.getHours()) + ':' + dos(d.getMinutes()) + ' hs';
+const fechaHora = iso => { const d = new Date(iso); return `${dos(d.getDate())}/${dos(d.getMonth() + 1)}/${String(d.getFullYear()).slice(-2)} ${hhmm(d)}`; };
 const norm = s => String(s||'').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'');
 const isoDesde = d => new Date(d+'T00:00:00').toISOString();
 const isoHasta = h => { const x = new Date(h+'T00:00:00'); x.setDate(x.getDate()+1); return x.toISOString(); };
@@ -476,7 +479,7 @@ function renderStock(){
 let CAJA = undefined, CAJA_V = null, CAJA_G = null, CAJAS_HIST = null;
 const RANGO = {};   // listas por rango de fechas (gastos para Reportes y para el historial)
 const TIPOS_GASTO_OPERATIVO = ['Gasto del local', 'Pago a empleado', 'Otro egreso'];   // los que restan de la ganancia en Reportes
-const horaTxt = iso => new Date(iso).toLocaleTimeString('es-AR', {hour:'2-digit', minute:'2-digit'});
+const horaTxt = iso => hhmm(new Date(iso));
 
 function escucharRango(clave, coleccion, d, h, alCambiar){
   const key = coleccion + '|' + d + '|' + h;
@@ -540,7 +543,9 @@ function renderCajaDia(){
   $('#cdAbierta').style.display = CAJA ? '' : 'none';
   if(CAJA){
     const r = resumenCaja(), cargando = CAJA_V == null || CAJA_G == null;
-    $('#cdInfo').textContent = `desde el ${fechaHora(CAJA.fecha)} · la abrió ${CAJA.apertura?.usuario || '—'}${CAJA.apertura?.nota ? ' · ' + CAJA.apertura.nota : ''}`;
+    const ed = CAJA.apertura?.ediciones || [], ult = ed[ed.length - 1];
+    $('#cdInfo').textContent = `desde el ${fechaHora(CAJA.fecha)} · la abrió ${CAJA.apertura?.usuario || '—'}${CAJA.apertura?.nota ? ' · ' + CAJA.apertura.nota : ''}`
+      + (ult ? ` · efectivo inicial corregido de ${money(ed[0].anterior)} a ${money(ult.nuevo)} (${horaTxt(ult.fecha)})` : '');
     const sub = t => `<div class="muted" style="font-size:12px;font-weight:400">${t}</div>`;
     const k = [
       ['Efectivo inicial', money(r.inicial)],
@@ -608,6 +613,18 @@ $('#apAbrir').addEventListener('click', async () => {
   toast('Caja abierta con ' + money(monto));
 });
 
+$('#apEditar').addEventListener('click', () => {
+  if(!CAJA) return;
+  const actual = num(CAJA.apertura?.monto);
+  const txt = prompt(`Efectivo inicial de la caja (ahora: ${money(actual)}).\nEscribí el monto correcto:`, String(actual));
+  if(txt == null) return;
+  const nuevo = num(txt.replace(/\./g, '').replace(',', '.'));
+  if(txt.trim() === '' || nuevo < 0 || isNaN(nuevo)){ toast('Monto no válido'); return; }
+  if(nuevo === actual){ toast('Quedó igual'); return; }
+  const ediciones = (CAJA.apertura?.ediciones || []).concat({fecha:new Date().toISOString(), usuario:mail(), anterior:actual, nuevo});
+  col('cajas').doc(CAJA.id).set({apertura:{...CAJA.apertura, monto:nuevo, ediciones}}, {merge:true}).catch(errEscritura);
+  toast(`Efectivo inicial: ${money(actual)} → ${money(nuevo)}`);
+});
 $('#gTipo').addEventListener('change', () => {
   const ing = $('#gTipo').value === 'Ingreso de dinero';
   $('#gMedio').options[0].text = ing ? 'Efectivo (entra a la caja)' : 'Efectivo de la caja';
